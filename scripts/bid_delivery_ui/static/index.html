@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>生产与审校台 · 标书</title>
+  <link rel="stylesheet" href="/workbench-ui.css?v=5">
+</head>
+<body>
+  <div class="app-frame">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="brand">
+          <span class="brand-mark" data-icon="brand" data-icon-size="18"></span>
+          <div class="brand-copy">
+            <span class="brand-en">BID MASTER</span>
+            <strong>标书审校台</strong>
+          </div>
+        </div>
+        <button class="sidebar-collapse-toggle" id="sidebar-collapse-toggle" type="button" aria-label="收起左侧状态栏" title="收起左侧状态栏"></button>
+      </div>
+
+      <div class="project-card">
+        <span class="signal"></span>
+        <div>
+          <p>当前项目</p>
+          <strong id="project-name">正在读取项目</strong>
+        </div>
+      </div>
+
+      <nav class="stages" aria-label="生产审校阶段">
+        <div class="stage complete stage-link" data-stage="stage1"><span data-icon="check" data-icon-size="15"></span><div><strong>项目口径</strong><small>已确认 · 只读回看</small></div></div>
+        <div class="stage complete stage-link" data-stage="stage2"><span data-icon="check" data-icon-size="15"></span><div><strong>标书框架</strong><small>已确认 · 只读回看</small></div></div>
+        <div class="stage complete stage-link" data-stage="stage3"><span data-icon="check" data-icon-size="15"></span><div><strong>图片规划</strong><small>已确认 · 只读回看</small></div></div>
+        <div class="stage active"><span>04</span><div><strong>生产与审校</strong><small>当前阶段</small></div></div>
+      </nav>
+
+      <div class="sidebar-note">
+        <div class="sidebar-note-head"><span data-icon="shieldCheck" data-icon-size="15"></span><b>AI 复校闸门</b></div>
+        <p>每批 Word 导出后，当前 AI 须先按项目规则复校通过，再开放人工审阅与确认交付。</p>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="workbench-header">
+        <div class="header-left">
+          <span class="stage-pill"><span data-icon="layers" data-icon-size="13"></span>阶段 4 · 生产与审校</span>
+          <div class="header-title-wrap">
+            <h1 id="project-title">正在读取交付授权</h1>
+            <span id="project-client" class="client-tag"></span>
+          </div>
+        </div>
+        <div class="header-right">
+          <div class="compact-metrics">
+            <span class="metric-chip"><b id="metric-batches">—</b>Word 批次</span>
+            <span class="metric-chip"><b id="metric-pages">—</b>计划页数</span>
+            <span class="metric-chip"><b id="metric-images">—</b>规划图片</span>
+          </div>
+          <div class="production-pill" id="production-control-banner" title="需要暂停或继续时，请在 AI 对话中告诉 AI；本页面只显示状态。">
+            <span class="dot"></span>
+            <span id="production-control-title">生产运行中</span>
+          </div>
+          <button class="overview-toggle-btn" id="toggle-overview" type="button" aria-expanded="false">
+            <span data-icon="info" data-icon-size="14"></span>
+            <span>项目概览</span>
+          </button>
+        </div>
+      </header>
+
+      <section class="overview-drawer" id="overview-drawer" hidden>
+        <div>
+          <p id="project-overview">本地交付清单加载后将在此展示项目概述。</p>
+          <small id="production-control-detail">AI 正在生产。需要暂停或继续时，请在 AI 对话中告诉 AI；本页面只显示状态。</small>
+        </div>
+        <button class="overview-toggle-btn" id="close-overview" type="button">收起</button>
+      </section>
+
+      <section class="delivery-layout">
+        <div class="batch-panel card">
+          <div class="panel-head">
+            <h2><span data-icon="fileText" data-icon-size="16"></span>交付清单</h2>
+            <span id="delivery-status" class="status-badge wait">读取中</span>
+          </div>
+          <div class="batch-scroll">
+            <div id="batch-list" class="batch-list" aria-live="polite"></div>
+            <div class="excel-divider">配图规划表</div>
+            <button id="view-image-plan" class="batch-card excel-batch-card" type="button">
+              <div class="batch-top">
+                <span class="batch-number excel-icon" data-icon="fileSpreadsheet" data-icon-size="14"></span>
+                <span id="excel-state" class="batch-state muted">读取中</span>
+              </div>
+              <h3>图片规划 Excel</h3>
+              <p id="excel-status">读取中</p>
+            </button>
+          </div>
+          <div class="final-delivery-action">
+            <p id="final-action-note">正在核验全部交付物状态…</p>
+            <button id="confirm-final" class="button-primary" type="button" disabled>
+              <span data-icon="checkCircle" data-icon-size="15"></span>
+              <span>确认全部交付</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="reader-panel card">
+          <div class="reader-head">
+            <div class="reader-head-copy">
+              <div class="reader-title-row">
+                <h2 id="reader-title">请选择已生成的 Word 批次</h2>
+                <span id="reader-version" class="version-tag" hidden></span>
+              </div>
+              <p id="reader-meta">未完成 AI 复校的批次不会加载正文。</p>
+            </div>
+          </div>
+          <p id="reader-validation" class="validation-info" hidden></p>
+          <div id="reader-empty" class="reader-empty">
+            <span class="empty-icon" data-icon="fileText" data-icon-size="26"></span>
+            <h3>暂无可阅读正文</h3>
+            <p>当前仅展示已完成 AI 复校和本地导出校验的批次。生成 Word 后，请等待复校通过。</p>
+          </div>
+          <article id="reader-content" class="reader-content" tabindex="0" aria-label="批次正文，可滚动阅读" hidden></article>
+          <div id="reader-footer" class="reader-footer" hidden>
+            <div class="reader-progress-copy">
+              <span id="reader-progress"></span>
+              <small id="reader-load-status" aria-live="polite" hidden></small>
+              <button id="reader-retry" class="reader-retry-btn" type="button" hidden>重新加载</button>
+            </div>
+            <div class="reader-actions">
+              <button id="confirm-batch" class="button-primary" type="button" hidden>
+                <span data-icon="check" data-icon-size="15"></span>
+                <span>确认并交付本批 Word</span>
+              </button>
+              <button id="confirm-image-plan" class="button-primary" type="button" hidden>
+                <span data-icon="check" data-icon-size="15"></span>
+                <span>确认并交付图片规划 Excel</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="revision-panel card">
+          <div class="revision-head">
+            <p id="revision-kicker" class="section-label">审校修改面板</p>
+            <h2 id="revision-title">对当前正文提出修改</h2>
+            <p id="revision-target">请先在中间内容区点击任意正文、列表或表格。</p>
+          </div>
+          <div class="revision-body">
+            <div id="revision-empty" class="revision-empty">
+              <span class="empty-icon" data-icon="penLine" data-icon-size="20"></span>
+              <strong>尚未选择可编辑内容</strong>
+              <p>点击中间阅读区任一正文段落、列表或表格，可直接本地修改重导出，或提交给当前 AI 整段改写。</p>
+            </div>
+
+            <div id="revision-form" class="revision-form" hidden>
+              <label for="revision-mode">修改方式</label>
+              <select id="revision-mode">
+                <option value="direct">人工直接修改（不调用 AI）</option>
+                <option value="ai">AI 整段改写</option>
+              </select>
+              <label id="revision-label" for="revision-text">修改后的正文</label>
+              <textarea id="revision-text" rows="12" placeholder="输入修改后的完整正文，保存后本批 Word 将立即本地重导出。"></textarea>
+              <p id="revision-help" class="revision-help">人工直接修改会立即保存并本地重导出；只有 AI 改写才会向当前对话提交请求。</p>
+              <button id="submit-revision" class="button-primary" type="button">保存直接修改</button>
+            </div>
+
+            <div id="excel-revision-form" class="revision-form" hidden>
+              <div id="excel-position-context" class="excel-position-context"></div>
+              <label for="excel-revision-mode">修改方式</label>
+              <select id="excel-revision-mode">
+                <option value="direct">人工直接修改（不调用 AI）</option>
+                <option value="ai">AI 改写当前图片规划</option>
+              </select>
+              <div id="excel-direct-fields">
+                <label for="excel-name">图片名称</label><input id="excel-name" type="text" maxlength="120">
+                <label for="excel-type">图片类型</label><input id="excel-type" type="text" maxlength="80">
+                <label for="excel-purpose">用途 / 核心表达</label><textarea id="excel-purpose" rows="3"></textarea>
+                <label for="excel-core-nodes">核心节点（每行一项）</label><textarea id="excel-core-nodes" rows="3"></textarea>
+                <label for="excel-composition">构图建议</label><textarea id="excel-composition" rows="3"></textarea>
+                <label for="excel-orientation">画面方向</label>
+                <select id="excel-orientation">
+                  <option value="landscape">横向</option>
+                  <option value="portrait">纵向</option>
+                  <option value="square">方形</option>
+                  <option value="auto">自适应</option>
+                </select>
+                <label for="excel-placement-note">具体放置说明</label><textarea id="excel-placement-note" rows="2"></textarea>
+                <label class="check-label"><input id="excel-overview" type="checkbox"> 章节总览图</label>
+              </div>
+              <div id="excel-ai-fields" hidden>
+                <label for="excel-ai-instruction">希望 AI 如何改写当前图片规划</label>
+                <textarea id="excel-ai-instruction" rows="7" placeholder="例如：保留放置位置，将图片改为更清晰的横向闭环图，突出问题识别、实施动作和验收指标。"></textarea>
+              </div>
+              <p id="excel-revision-help" class="revision-help">人工修改会立即保存并本地重导出，不会唤醒 AI。</p>
+              <button id="save-image-plan" class="button-primary" type="button">保存图片规划修改并重导出</button>
+            </div>
+          </div>
+        </aside>
+      </section>
+    </main>
+  </div>
+
+  <!-- Generic HeroUI Confirm Modal (for Batch / Excel confirmation) -->
+  <div class="modal" id="action-confirm-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="action-confirm-title">
+      <div class="modal-head">
+        <span class="modal-icon" data-icon="shieldCheck" data-icon-size="22"></span>
+        <div>
+          <h2 id="action-confirm-title">确认操作</h2>
+          <p id="action-confirm-message"></p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="button-secondary" id="action-confirm-cancel" type="button">取消</button>
+        <button class="button-primary" id="action-confirm-ok" type="button">确认交付</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Final Delivery Confirmation + Merge All Batches Word Modal -->
+  <div class="modal" id="final-confirm-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="final-confirm-title">
+      <div class="modal-head">
+        <span class="modal-icon" data-icon="merge" data-icon-size="22"></span>
+        <div>
+          <h2 id="final-confirm-title">确认全部交付物</h2>
+          <p id="final-confirm-subtitle">确认后将锁定全部交付文件并结束审校台服务，当前 AI 会向你汇总全部最终路径。</p>
+        </div>
+      </div>
+
+      <div id="final-deliverable-list" class="deliverable-summary-list"></div>
+
+      <div id="final-merge-box" class="merge-option-box" hidden>
+        <strong><span data-icon="sparkles" data-icon-size="16"></span>是否合并所有批次生成 1 份完整 Word？</strong>
+        <p>检测到本次共有 <b id="final-batch-count">0</b> 个分批 Word。系统可以按批次顺序自动去重跨批上下文标题，确定性合并生成 1 份完整版 Word（同时完整保留全部分批 Word）。</p>
+        <div class="merge-filename-chip">
+          <span data-icon="fileText" data-icon-size="14"></span>
+          <span id="final-merge-filename">完整合并版.docx</span>
+        </div>
+      </div>
+
+      <div class="modal-actions" id="final-modal-actions">
+        <button class="button-ghost" id="final-cancel-btn" type="button">取消</button>
+        <button class="button-secondary" id="final-only-btn" type="button">仅确认交付（不合并）</button>
+        <button class="button-primary" id="final-merge-btn" type="button">
+          <span data-icon="merge" data-icon-size="15"></span>
+          <span>确认交付并合并生成完整 Word</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Final Completed Summary Modal -->
+  <div class="modal" id="final-done-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="final-done-title">
+      <div class="modal-head">
+        <span class="modal-icon success" data-icon="checkCircle" data-icon-size="22"></span>
+        <div>
+          <h2 id="final-done-title">全部交付已完成</h2>
+          <p id="final-done-subtitle">全部交付物已保存至授权目录并完成校验，本地审校服务已安全关闭。你可以回到 AI 对话查看汇总，或关闭此标签页。</p>
+        </div>
+      </div>
+      <div id="final-done-list" class="deliverable-summary-list"></div>
+      <div class="modal-actions">
+        <button class="button-primary" id="final-done-close" type="button">关闭审校页面</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/heroui-motion.js?v=1"></script>
+  <script src="/reader.js?v=20"></script>
+</body>
+</html>

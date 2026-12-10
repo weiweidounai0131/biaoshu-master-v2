@@ -1,0 +1,740 @@
+const state={
+  sourceHash:"",source:null,data:null,activeChapter:0,selectedId:null,drag:null,readOnly:false,stage3Available:false,waitTimer:null,rebalanceTimer:null,aiAdjustTimer:null,aiAdjustPending:false,rebalancePages:[],tenderPosition:"main"
+};
+const $=s=>document.querySelector(s);
+const clone=x=>structuredClone(x);
+const lines=v=>(Array.isArray(v)?v:[]).join("\n");
+const array=v=>String(v??"").split("\n").map(x=>x.trim()).filter(Boolean);
+const list=v=>Array.isArray(v)?v:typeof v==="string"?array(v):[];
+const childrenOf=node=>Array.isArray(node?.children)?node.children:[];
+function normalizeNode(node){
+  const value=node&&typeof node==="object"?node:{};
+  value.children=childrenOf(value).map(normalizeNode);
+  value.score_refs=list(value.score_refs);
+  value.requirement_refs=list(value.requirement_refs);
+  value.title=String(value.title??"");
+  return value
+}
+function normalizeFrameworkData(value){
+  const data=value&&typeof value==="object"?value:{};
+  data.chapters=Array.isArray(data.chapters)?data.chapters.map(normalizeNode):[];
+  return data
+}
+const uid=()=>`user-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+let toastTimer=null;
+function toast(message,error=false){
+  const n=$("#toast");
+  n.textContent=message;
+  n.className=`toast show${error?" error":""}`;
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>n.className="toast",2800)
+}
+function setNextStageStatus(message,warning=false){
+  const node=$("#next-stage-status");
+  if(!node)return;
+  window.BiaoshuWorkflow.setStatus(node,message,warning)
+}
+function stopNextWait(){
+  if(state.waitTimer){
+    clearInterval(state.waitTimer);
+    state.waitTimer=null
+  }
+}
+async function pollNextStage(){
+  if(document.hidden)return;
+  try{
+    const [session,callback]=await Promise.all([fetch("/api/session",{
+      cache:"no-store"
+    }).then(r=>r.json()),fetch("/api/callback-status",{
+      cache:"no-store"
+    }).then(r=>r.json())]);
+    const wait=callback.agent_wait;
+    if(session.ok&&session.stage==="stage3"&&session.handoff_ready&&wait?.status==="waiting"&&wait?.stage==="stage3"&&wait.process_alive){
+      stopNextWait();
+      setNextStageStatus(window.BiaoshuWorkflow.continuationHint);
+      window.BiaoshuNotifications?.notify("图片规划已生成，正在进入第 03 阶段。");
+      location.replace("/images.html");
+      return
+    }
+    if(wait?.stage==="stage3"&&wait?.status==="waiting"&&wait.process_alive){
+      setNextStageStatus(window.BiaoshuWorkflow.continuationHint);
+      return
+    }
+    if(callback.handoff_failed&&callback.target_stage==="stage3"){
+      setNextStageStatus("后台等待已中断或超时。确认回执已保留，请重新打开原对话恢复；恢复后本页会自动跳转，旧页面请刷新一次。",true);
+      return
+    }
+    if(callback.generation_delayed&&callback.target_stage==="stage3"){
+      setNextStageStatus(window.BiaoshuWorkflow.continuationHint);
+      return
+    }
+    setNextStageStatus(window.BiaoshuWorkflow.continuationHint)
+  } catch(_){
+    setNextStageStatus(window.BiaoshuWorkflow.continuationHint)
+  }
+}
+function startNextWait(){
+  stopNextWait();
+  pollNextStage();
+  state.waitTimer=setInterval(pollNextStage,1200)
+}
+function allNodes(){
+  const out=[];
+  const walk=nodes=>(Array.isArray(nodes)?nodes:[]).forEach(n=>{
+    out.push(n);walk(childrenOf(n))
+  });
+  walk(state.data.chapters);
+  return out
+}
+function locate(id,nodes=state.data.chapters,parent=null){
+  for(let i=0;i<nodes.length;i++){
+    if(nodes[i].id===id)return{
+      node:nodes[i],siblings:nodes,index:i,parent
+    };
+    const found=locate(id,childrenOf(nodes[i]),nodes[i]);
+    if(found)return found
+  }
+  return null
+}
+function renumber(){
+  const walk=(nodes,prefix="")=>(Array.isArray(nodes)?nodes:[]).forEach((n,i)=>{
+    n.order=i+1;n.level=prefix?prefix.split(".").length+1:1;n.number=prefix?`${prefix}.${i+1}`:`${i+1}`;walk(childrenOf(n),n.number)
+  });
+  walk(state.data.chapters)
+}
+function planned(){
+  return (Array.isArray(state.data?.chapters)?state.data.chapters:[]).reduce((s,c)=>s+Number(c.pages||0),0)
+}
+function rebalanceTotal(){
+  return state.rebalancePages.reduce((sum,p)=>sum+p,0)
+}
+function rebalanceHint(boundary){
+  const left=state.data.chapters[boundary],right=state.data.chapters[boundary+1],node=$("#rebalance-hint");
+  if(node)node.textContent=`${left.number} ${left.title} ${state.rebalancePages[boundary]} 页  |  ${right.number} ${right.title} ${state.rebalancePages[boundary+1]} 页`
+}
+function renderRebalanceTrack(){
+  const track=$("#rebalance-track");
+  const chapters=$("#rebalance-chapters");
+  track.replaceChildren();
+  chapters.replaceChildren();
+  $("#rebalance-hint").textContent="选择章节之间的把手开始调整";
+  state.data.chapters.forEach((chapter,index)=>{
+    const segment=document.createElement("div");
+    segment.className="rebalance-segment";
+    segment.setAttribute("aria-hidden","true");
+    track.appendChild(segment);
+
+    const item=document.createElement("li");
+    item.innerHTML=`<small>${escapeHtml(chapter.number)}</small><strong>${escapeHtml(chapter.title)}</strong><span></span>`;
+    chapters.appendChild(item);
+
+    if(index===state.data.chapters.length-1)return;
+    const handle=document.createElement("button");
+    handle.type="button";
+    handle.className="rebalance-handle";
+    handle.dataset.boundary=String(index);
+    handle.setAttribute("aria-label",`调整第${chapter.number}章与第${state.data.chapters[index+1].number}章页数`);
+    handle.title="拖动或使用左右方向键，每次转移 1 页";
+    handle.innerHTML="<span></span>";
+    handle.onpointerdown=e=>startRebalanceDrag(e,index,handle);
+    handle.onfocus=()=>rebalanceHint(index);
+    handle.onkeydown=e=>adjustRebalanceByKey(e,index);
+    track.appendChild(handle)
+  });
+  updateRebalanceTrack()
+}
+function updateRebalanceTrack(activeBoundary=null){
+  const total=rebalanceTotal()||1;
+  const segments=$("#rebalance-track").querySelectorAll(".rebalance-segment");
+  const handles=$("#rebalance-track").querySelectorAll(".rebalance-handle");
+  const counts=$("#rebalance-chapters").querySelectorAll("li > span");
+  let offset=0;
+  state.rebalancePages.forEach((pages,index)=>{
+    offset+=pages;
+    segments[index].style.width=`${pages/total*100}%`;
+    counts[index].textContent=`${pages} 页`;
+    const handle=handles[index];
+    if(handle){
+      handle.style.left=`${offset/total*100}%`;
+      handle.classList.toggle("active",activeBoundary===index)
+    }
+  });
+  $("#rebalance-total-pages").textContent=total;
+  $("#rebalance-chapter-count").textContent=state.data.chapters.length;
+  if(activeBoundary!==null)rebalanceHint(activeBoundary)
+}
+function transferRebalancePage(boundary,delta){
+  const left=state.rebalancePages[boundary],right=state.rebalancePages[boundary+1];
+  const clamped=Math.max(1-left,Math.min(right-1,delta));
+  if(!clamped)return false;
+  state.rebalancePages[boundary]=left+clamped;
+  state.rebalancePages[boundary+1]=right-clamped;
+  updateRebalanceTrack(boundary);
+  return true
+}
+function adjustRebalanceByKey(event,boundary){
+  if(event.key!=="ArrowLeft"&&event.key!=="ArrowRight")return;
+  event.preventDefault();
+  transferRebalancePage(boundary,event.key==="ArrowRight"?1:-1)
+}
+function startRebalanceDrag(event,boundary,handle){
+  if(state.readOnly)return;
+  event.preventDefault();
+  handle.setPointerCapture?.(event.pointerId);
+  const track=$("#rebalance-track"),startX=event.clientX,startLeft=state.rebalancePages[boundary],startRight=state.rebalancePages[boundary+1],pageStep=Math.max(16,track.getBoundingClientRect().width/Math.max(rebalanceTotal(),8));
+  const move=e=>{
+    const delta=Math.round((e.clientX-startX)/pageStep),allowed=Math.max(1-startLeft,Math.min(startRight-1,delta));
+    const nextLeft=startLeft+allowed,nextRight=startRight-allowed;
+    if(state.rebalancePages[boundary]===nextLeft&&state.rebalancePages[boundary+1]===nextRight)return;
+    state.rebalancePages[boundary]=nextLeft;
+    state.rebalancePages[boundary+1]=nextRight;
+    updateRebalanceTrack(boundary)
+  };
+  const stop=e=>{
+    handle.releasePointerCapture?.(e.pointerId);
+    window.removeEventListener("pointermove",move);
+    window.removeEventListener("pointerup",stop);
+    window.removeEventListener("pointercancel",stop)
+  };
+  window.addEventListener("pointermove",move);
+  window.addEventListener("pointerup",stop);
+  window.addEventListener("pointercancel",stop);
+  rebalanceHint(boundary)
+}
+function openRebalance(){
+  if(state.readOnly||state.aiAdjustPending)return;
+  state.rebalancePages=state.data.chapters.map(c=>Math.max(1,Number(c.pages||1)));
+  $("#rebalance-modal").hidden=false;
+  $("#rebalance-status").hidden=true;
+  $("#rebalance-confirm").disabled=false;
+  $("#rebalance-cancel").disabled=false;
+  $("#rebalance-open").disabled=true;
+  renderRebalanceTrack()
+}
+function closeRebalance(){
+  if(state.rebalanceTimer){
+    clearInterval(state.rebalanceTimer);
+    state.rebalanceTimer=null
+  }
+  $("#rebalance-modal").hidden=true;
+  $("#rebalance-open").disabled=state.readOnly||state.aiAdjustPending
+}
+function startRebalancePoll(){
+  if(state.rebalanceTimer)clearInterval(state.rebalanceTimer);
+  state.rebalanceTimer=setInterval(async()=>{
+    try{
+      const poll=await fetch("/api/stage2/rebalance-status",{
+        cache:"no-store"
+      }).then(r=>r.json());if(poll.status==="ready"){
+        clearInterval(state.rebalanceTimer);state.rebalanceTimer=null;location.reload();return
+      }
+      if(poll.status==="failed"||poll.status==="superseded"||!poll.active){
+        clearInterval(state.rebalanceTimer);state.rebalanceTimer=null;$("#rebalance-status").hidden=true;$("#rebalance-cancel").disabled=false;$("#rebalance-confirm").disabled=false;toast("页数重分配未完成，请重试",true)
+      }
+    } catch(_){
+      /* keep waiting for foreground AI */
+    }
+  },1200)
+}
+async function refreshRebalanceStatus(){
+  try{
+    const poll=await fetch("/api/stage2/rebalance-status",{
+      cache:"no-store"
+    }).then(r=>r.json());
+    if(!poll.ok||!poll.active)return;
+    if(poll.status==="ready"){
+      if(poll.source_sha256&&poll.source_sha256!==state.sourceHash)location.reload();
+      return
+    }
+    if(poll.status==="waiting"){
+      openRebalance();
+      $("#rebalance-confirm").disabled=true;
+      $("#rebalance-cancel").disabled=true;
+      $("#rebalance-status").hidden=false;
+      startRebalancePoll()
+    }
+  } catch(_){}
+}
+async function submitRebalance(){
+  const button=$("#rebalance-confirm"),status=$("#rebalance-status");
+  button.disabled=true;
+  $("#rebalance-cancel").disabled=true;
+  status.hidden=false;
+  try{
+    const response=await fetch("/api/stage2/rebalance",{
+      method:"POST",headers:{
+        "Content-Type":"application/json"
+      },body:JSON.stringify({
+        source_sha256:state.sourceHash,chapter_pages:state.data.chapters.map((c,i)=>({
+          id:c.id,pages:state.rebalancePages[i]
+        }))
+      })
+    });
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw new Error(result.error||"页数调整请求失败");
+    startRebalancePoll()
+  } catch(e){
+    status.hidden=true;
+    $("#rebalance-cancel").disabled=false;
+    button.disabled=false;
+    toast(e.message,true)
+  }
+}
+function stopAiAdjustWait(){
+  if(state.aiAdjustTimer){
+    clearInterval(state.aiAdjustTimer);
+    state.aiAdjustTimer=null
+  }
+}
+function setAiAdjustExpanded(expanded){
+  $("#ai-adjust-panel").hidden=!expanded;
+  const toggle=$("#toggle-ai-adjust");
+  toggle.textContent=expanded?"收起":"展开调整";
+  toggle.setAttribute("aria-expanded",String(expanded))
+}
+function setAiAdjustUi(pending,message){
+  state.aiAdjustPending=pending;
+  document.body.classList.toggle("ai-adjust-pending",pending);
+  if(pending)setAiAdjustExpanded(true);
+  $("#toggle-ai-adjust").disabled=pending;
+  const input=$("#ai-adjust-input"),button=$("#ai-adjust-submit"),status=$("#ai-adjust-status");
+  if(input)input.disabled=state.readOnly||pending;
+  if(button)button.disabled=state.readOnly||pending;
+  if(status&&message)status.textContent=message;
+  $("#rebalance-open").disabled=state.readOnly||pending;
+  $("#add-section").disabled=state.readOnly||pending;
+  const confirm=$("#confirm-button");
+  if(confirm&&pending)confirm.disabled=true;
+  else if(state.data)validate()
+}
+async function pollAiAdjust(){
+  try{
+    const response=await fetch("/api/stage2/ai-adjust-status");
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw new Error(result.error||"整体调整状态读取失败");
+    if(result.status==="ready"){
+      stopAiAdjustWait();
+      if(result.source_sha256&&result.source_sha256!==state.sourceHash){
+        setAiAdjustUi(false,"AI已完成整体调整，正在载入最新推荐…");
+        location.reload();
+        return
+      }
+      setAiAdjustUi(false,"AI整体调整已完成，当前页面已是最新内容");
+      return
+    }
+    if(result.status==="failed"||result.status==="superseded"){
+      stopAiAdjustWait();
+      setAiAdjustUi(false,"整体调整未完成，请重新提交");
+      toast("AI整体调整未完成，请重新提交",true);
+      return
+    }
+    if(result.active){
+      setAiAdjustUi(true,"AI正在依据整体要求重新生成标书框架，请保持本页打开…");
+      return
+    }
+    stopAiAdjustWait();
+    setAiAdjustUi(false,"未提交整体调整")
+  } catch(_){
+    const status=$("#ai-adjust-status");
+    if(status)status.textContent="正在确认AI整体调整状态，请保持本页打开…"
+  }
+}
+function startAiAdjustWait(){
+  stopAiAdjustWait();
+  pollAiAdjust();
+  state.aiAdjustTimer=setInterval(pollAiAdjust,1200)
+}
+async function refreshAiAdjustStatus(){
+  try{
+    const response=await fetch("/api/stage2/ai-adjust-status");
+    const result=await response.json();
+    if(!response.ok||!result.ok||!result.active)return;
+    if(result.status==="ready"){
+      if(result.source_sha256&&result.source_sha256!==state.sourceHash)location.reload();
+      return
+    }
+    if(result.status==="waiting")startAiAdjustWait()
+  } catch(_){
+    /* no active request */
+  }
+}
+async function submitAiAdjust(){
+  if(state.readOnly||state.aiAdjustPending)return;
+  const instruction=$("#ai-adjust-input").value.trim();
+  if(!instruction)return toast("请先填写整体调整要求",true);
+  setAiAdjustUi(true,"正在提交整体调整请求…");
+  try{
+    const response=await fetch("/api/stage2/ai-adjust",{
+      method:"POST",headers:{
+        "Content-Type":"application/json"
+      },body:JSON.stringify({
+        source_sha256:state.sourceHash,instruction,data:{
+          chapters:state.data.chapters,coverage:state.data.coverage,planned_pages:planned()
+        }
+      })
+    });
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw new Error(result.error||"整体调整请求提交失败");
+    startAiAdjustWait()
+  } catch(e){
+    setAiAdjustUi(false,"未提交整体调整");
+    toast(e.message,true)
+  }
+}
+function coverageRecords(primary,fallback){
+  return [primary?.coverage,primary?.score_coverage,primary?.scoreCoverage,primary?.score_mapping,primary?.scoring?.coverage,fallback?.coverage,fallback?.score_coverage,fallback?.scoreCoverage,fallback?.score_mapping,fallback?.scoring?.coverage].filter(value=>value&&typeof value==="object"&&!Array.isArray(value))
+}
+function coverageNumber(records,keys){
+  for(const record of records){
+    for(const key of keys){
+      const value=record[key];
+      if(typeof value==="number"&&Number.isFinite(value)&&value>=0)return Math.round(value);
+      if(typeof value==="string"&&value.trim()&&Number.isFinite(Number(value))&&Number(value)>=0)return Math.round(Number(value))
+    }
+  }
+  return null
+}
+function coverageList(records,keys){
+  for(const record of records){
+    for(const key of keys){
+      if(!Object.prototype.hasOwnProperty.call(record,key))continue;
+      const value=record[key];
+      if(Array.isArray(value))return value;
+      if(typeof value==="string")return array(value)
+    }
+  }
+  return []
+}
+function normalizeCoverage(primary,fallback={}){
+  const records=coverageRecords(primary,fallback);
+  let mapped=coverageNumber(records,["mapped","mapped_count","covered","covered_count","matched","matched_count","covered_items"]);
+  let total=coverageNumber(records,["total","total_count","score_total","total_scores","scoring_total","score_count"]);
+  const unmapped=coverageList(records,["unmapped","unmapped_items","uncovered","uncovered_items","missing","missing_items"]);
+  if(mapped===null&&total!==null&&unmapped.length)mapped=Math.max(0,total-unmapped.length);
+  if(total===null&&mapped!==null&&unmapped.length)total=mapped+unmapped.length;
+  return {
+    mapped,total,unmapped
+  }
+}
+function targetPages(){
+  return Number(state.source?.target_pages??state.source?.formatting?.target_pages??0)
+}
+function validate(){
+  const total=planned(),target=targetPages();
+  const titles=allNodes();
+  let error="";
+  if(titles.some(n=>!n.title.trim()))error="存在空白标题";
+  else if(total<target)error=`篇幅还差 ${target-total} 页`;
+  const box=$("#validation");
+  box.classList.toggle("error",!!error&&!state.readOnly);
+  box.querySelector("strong").textContent=state.readOnly?"标书框架已确认":error||"框架校验通过";
+  box.querySelector("small").textContent=state.readOnly?"当前为只读查看，点击右侧按钮可重新开启修改":error?"修正后才能提交":`计划 ${total} 页`;
+  $("#confirm-button").disabled=state.readOnly?false:!!error;
+  return !error
+}
+function updateSummary(){
+  const nodes=allNodes(),total=planned(),target=targetPages();
+  $("#chapter-count").textContent=state.data.chapters.length;
+  $("#heading-count").textContent=nodes.length;
+  $("#planned-pages").textContent=total;
+  $("#target-pages").textContent=target||"—";
+  $("#page-progress").style.width=`${target?Math.min(100,total/target*100):0}%`;
+  $("#page-progress").classList.toggle("balanced",target>0&&total===target);
+  const b=$("#budget-status");
+  b.textContent=target?(total>=target?`达到目标，预留 ${total-target} 页`:`低于目标 ${target-total} 页`):"等待目标页数";
+  b.classList.toggle("ok",!!target&&total>=target);
+  b.classList.toggle("warn",!!target&&total<target);
+  validate()
+}
+function renderTabs(){
+  const box=$("#chapter-tabs");
+  box.innerHTML="";
+  state.data.chapters.forEach((c,i)=>{
+    const b=document.createElement("button");b.className=`chapter-tab${i===state.activeChapter?" active":""}`;b.innerHTML=`<small>${c.number}</small><strong>${escapeHtml(c.title)}</strong><em>${c.pages}页 · ${childrenOf(c).length}个二级标题</em>`;b.onclick=()=>{
+      state.activeChapter=i;render()
+    };box.appendChild(b)
+  })
+}
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g,c=>({
+    "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#039;"
+  }
+  [c]))
+}
+function setSectionCollapsed(leaves,collapsed){
+  leaves.classList.toggle("collapsed",collapsed);
+  leaves.previousElementSibling.querySelector(".toggle").setAttribute("aria-expanded",String(!collapsed))
+}
+function nodeCard(node,type){
+  const el=document.createElement("div"),isScorePoint=!!node.score_point_id,isScoreFactor=!!node.score_factor_id;
+  el.dataset.id=node.id;
+  el.draggable=!state.readOnly&&type!=="root"&&!isScorePoint;
+  el.className=type==="root"?"root-card":type==="section"?"section-node":"leaf";
+  if(isScorePoint)el.classList.add("score-point-node");
+  if(isScoreFactor)el.classList.add("score-factor-node");
+  if(type==="root")el.innerHTML=`<small>${node.number} · 一级章节</small><strong>${escapeHtml(node.title)}</strong>${isScoreFactor?'<span class="score-factor-tag">评分因素</span>':""}<em>${node.pages}页 · ${state.readOnly?"只读查看":"点击编辑"}</em>`;
+  if(type==="section")el.innerHTML=`<div class="node-copy"><small>${node.number} · 二级标题</small><strong>${escapeHtml(node.title)}</strong>${isScorePoint?'<span class="score-point-tag">必须优先</span>':""}</div><div class="node-meta"><span class="pill">${node.pages||0}页</span><span class="pill">${childrenOf(node).length}项</span><button class="toggle" type="button" aria-label="三级标题" aria-expanded="true"></button></div>`;
+  if(type==="leaf")el.innerHTML=`<div><small>${node.number}</small><strong>${escapeHtml(node.title)}</strong></div>`;
+  el.onclick=e=>{
+    if(e.target.classList.contains("toggle")){
+      e.stopPropagation();
+      const leaves=el.parentElement.querySelector(".leaves");
+      setSectionCollapsed(leaves,!leaves.classList.contains("collapsed"));
+      return
+    }
+    if(!state.readOnly)openDrawer(node.id)
+  };
+  if(!state.readOnly&&type!=="root"&&!isScorePoint)wireDrag(el);
+  return el
+}
+function wireDrag(el){
+  if(state.readOnly)return;
+  el.addEventListener("dragstart",()=>{
+    if(state.readOnly)return;state.drag=el.dataset.id;el.classList.add("dragging")
+  });
+  el.addEventListener("dragend",()=>{
+    state.drag=null;document.querySelectorAll(".dragging,.drop-target").forEach(x=>x.classList.remove("dragging","drop-target"))
+  });
+  el.addEventListener("dragover",e=>{
+    if(state.readOnly)return;const a=locate(state.drag),b=locate(el.dataset.id);if(a&&b&&a.siblings===b.siblings&&!b.node.score_point_id&&!b.node.score_factor_id){
+      e.preventDefault();el.classList.add("drop-target")
+    }
+  });
+  el.addEventListener("dragleave",()=>el.classList.remove("drop-target"));
+  el.addEventListener("drop",e=>{
+    if(state.readOnly)return;e.preventDefault();const a=locate(state.drag),b=locate(el.dataset.id);if(!a||!b||a.siblings!==b.siblings||a.index===b.index||b.node.score_point_id||b.node.score_factor_id)return;const moved=a.siblings.splice(a.index,1)[0];const target=a.index<b.index?b.index-1:b.index;a.siblings.splice(target,0,moved);renumber();render();toast("同级标题顺序已调整")
+  })
+}
+function renderMap(){
+  const chapter=state.data.chapters[state.activeChapter],box=$("#mindmap");
+  if(!chapter){
+    box.innerHTML='<div class="empty">暂无章节，请添加一级章节</div>';
+    return
+  }
+  const chapterChildren=childrenOf(chapter);
+  $("#active-title").textContent=`${chapter.number} ${chapter.title}`;
+  $("#active-meta").textContent=`预计 ${chapter.pages} 页 · ${chapter.score_factor_id?"必需标题已按顺序置顶":list(chapter.score_refs).join("、")||"暂未关联评分"}`;
+  box.innerHTML="";
+  const lane=document.createElement("div");
+  lane.className="root-lane";
+  const root=nodeCard(chapter,"root");
+  root.style.setProperty("--chapter-number",`"${chapter.number}"`);
+  lane.appendChild(root);
+  const branches=document.createElement("div");
+  branches.className="branches";
+  chapterChildren.forEach(section=>{
+    const branch=document.createElement("div");branch.className="branch";branch.appendChild(nodeCard(section,"section"));const leaves=document.createElement("div");leaves.className="leaves";const sectionChildren=childrenOf(section);sectionChildren.forEach(leaf=>leaves.appendChild(nodeCard(leaf,"leaf")));if(!sectionChildren.length)leaves.innerHTML='<div class="empty">可根据内容需要补充三级标题。</div>';branch.appendChild(leaves);branches.appendChild(branch)
+  });
+  if(!chapterChildren.length)branches.innerHTML='<div class="empty">暂无二级标题</div>';
+  lane.appendChild(branches);
+  box.appendChild(lane)
+}
+function applyReadOnlyUI(){
+  document.body.classList.toggle("stage-readonly",state.readOnly);
+  $("#readonly-badge").hidden=!state.readOnly;
+  $("#stage2-help").textContent=state.readOnly?"本阶段已确认，必需二级标题顺序仅供回看。需要调整时，请点击“修改本阶段”并确认影响范围。":"必需二级标题在对应评分因素下按原名置顶，修改请返回第一阶段。点击节点编辑，拖动同级标题排序，可在必需标题后新增二级标题。";
+  $("#add-section").disabled=state.readOnly||state.aiAdjustPending;
+  $("#rebalance-open").disabled=state.readOnly||state.aiAdjustPending;
+  const button=$("#confirm-button");
+  button.classList.add("stage-action");
+  if(state.readOnly)button.disabled=false;
+  button.innerHTML=state.readOnly?'修改本阶段 <span>↺</span>':'确认标书框架并继续 <span>→</span>';
+  setAiAdjustUi(state.aiAdjustPending);
+  window.WorkflowNav?.refresh()
+}
+function render(){
+  renumber();
+  renderTabs();
+  renderMap();
+  updateSummary();
+  applyReadOnlyUI()
+}
+function openDrawer(id){
+  if(state.readOnly)return;
+  const found=locate(id);
+  if(!found)return;
+  const n=found.node,isScoreProtected=!!n.score_point_id||!!n.score_factor_id;
+  state.selectedId=id;
+  $("#drawer-number").textContent=`${n.number} ${n.title}`;
+  $("#drawer-level").textContent=`${["","一级章节","二级标题","三级标题"][n.level]}${isScoreProtected?" · 已确认评分结构":" · 点击保存后更新框架"}`;
+  $("#edit-title").value=n.title;
+  $("#edit-title").readOnly=isScoreProtected;
+  $("#edit-pages").value=n.pages||0;
+  $("#pages-field").style.display=n.level===1?"":"none";
+  $("#edit-scores").value=lines(n.score_refs);
+  $("#edit-requirements").value=lines(n.requirement_refs);
+  $("#add-child").style.display=n.level<3?"":"none";
+  $("#move-up").disabled=isScoreProtected;
+  $("#move-down").disabled=isScoreProtected;
+  $("#delete-node").disabled=isScoreProtected||(state.data.chapters.length===1&&n.level===1);
+  $("#drawer").classList.add("open");
+  $("#drawer").setAttribute("aria-hidden","false")
+}
+function closeDrawer(){
+  $("#drawer").classList.remove("open");
+  $("#drawer").setAttribute("aria-hidden","true");
+  state.selectedId=null
+}
+function move(delta){
+  if(state.readOnly)return;
+  const f=locate(state.selectedId);
+  if(!f||f.node.score_point_id||f.node.score_factor_id)return;
+  const next=f.index+delta;
+  if(next<0||next>=f.siblings.length)return;
+  [f.siblings[f.index],f.siblings[next]]=[f.siblings[next],f.siblings[f.index]];
+  renumber();
+  render();
+  openDrawer(f.node.id)
+}
+function addChild(parent){
+  if(state.readOnly||parent.level>=3)return;
+  const child={
+    id:uid(),number:"",title:parent.level===1?"新增二级标题":"新增三级标题",level:parent.level+1,order:(parent.children||[]).length+1,pages:0,score_refs:[],requirement_refs:[],children:[]
+  };
+  parent.children??=[];
+  parent.children.push(child);
+  renumber();
+  render();
+  openDrawer(child.id)
+}
+async function load(){
+  try{
+    const [stage2,stage1,session]=await Promise.all([fetch('/api/stage2',{
+      cache:'no-store'
+    }).then(r=>r.json()),fetch('/api/stage1',{
+      cache:'no-store'
+    }).then(r=>r.json()),fetch('/api/session',{
+      cache:'no-store'
+    }).then(r=>r.json()).catch(()=>({
+      ok:false
+    }))]);
+    if(!stage2.ok)throw new Error(stage2.error||'标书框架尚未准备好');
+    state.sourceHash=stage2.source_sha256;
+    state.source=stage2.recommendation;
+    state.tenderPosition=stage2.tender_position||stage2.recommendation.tender_position||"main";
+    state.readOnly=!!stage2.receipt&&!(stage2.workflow?.active_stage==="stage2"&&stage2.workflow?.mode==="editing");
+    const completed=new Set(session.completed||[]);
+    state.stage3Available=completed.has("stage3")||session.stage==="stage3"||session.stage==="stage4";
+    state.data=normalizeFrameworkData(clone(stage2.draft?.data||stage2.receipt?.data||stage2.recommendation));
+    state.data.coverage=normalizeCoverage(state.data,stage2.recommendation);
+    $("#side-project").textContent=stage1.receipt?.data?.project?.project_name||stage1.recommendation?.project?.project_name||"未命名项目";
+    render();
+    refreshAiAdjustStatus();
+    refreshRebalanceStatus();
+    if(state.readOnly&&!state.stage3Available){
+      $("#success-modal").hidden=false;
+      startNextWait()
+    }
+  } catch(e){
+    toast(e.message,true);
+    $("#confirm-button").disabled=true;
+    $("#validation").classList.add("error");
+    $("#validation strong").textContent="第二阶段数据尚未就绪";
+    $("#validation small").textContent=e.message||"请返回上一阶段检查确认状态"
+  }
+}
+$("#drawer-close").onclick=$("#cancel-edit").onclick=closeDrawer;
+$("#move-up").onclick=()=>move(-1);
+$("#move-down").onclick=()=>move(1);
+$("#add-child").onclick=()=>{
+  if(state.readOnly)return;
+  const f=locate(state.selectedId);
+  if(f)addChild(f.node)
+};
+$("#save-edit").onclick=()=>{
+  if(state.readOnly)return;
+  const f=locate(state.selectedId);
+  if(!f)return;
+  const title=$("#edit-title").value.trim();
+  if(!title)return toast("标题名称不能为空",true);
+  f.node.title=title;
+  if(f.node.level===1)f.node.pages=Number($("#edit-pages").value||0);
+  f.node.score_refs=array($("#edit-scores").value);
+  f.node.requirement_refs=array($("#edit-requirements").value);
+  render();
+  closeDrawer();
+  toast("标题修改已保存")
+};
+$("#delete-node").onclick=()=>{
+  if(state.readOnly)return;
+  const f=locate(state.selectedId);
+  if(!f)return;
+  if(!confirm(`确定删除“${f.node.title}”及其全部下级标题吗？`))return;
+  f.siblings.splice(f.index,1);
+  if(f.node.level===1)state.activeChapter=Math.max(0,Math.min(state.activeChapter,state.data.chapters.length-1));
+  renumber();
+  render();
+  closeDrawer();
+  toast("节点已删除")
+};
+$("#add-section").onclick=()=>{
+  if(state.readOnly)return;
+  const c=state.data.chapters[state.activeChapter];
+  if(c)addChild(c)
+};
+$("#collapse-all").onclick=()=>document.querySelectorAll(".leaves").forEach(leaves=>setSectionCollapsed(leaves,true));
+$("#expand-all").onclick=()=>document.querySelectorAll(".leaves").forEach(leaves=>setSectionCollapsed(leaves,false));
+$("#back-stage1").onclick=()=>location.href='/?view=stage1';
+$("#cancel-reopen").onclick=()=>$("#reopen-modal").hidden=true;
+$("#confirm-reopen").onclick=async()=>{
+  const b=$("#confirm-reopen");
+  b.disabled=true;
+  b.textContent="正在重新开启…";
+  try{
+    const response=await fetch('/api/stage2/reopen',{
+      method:'POST'
+    });
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw new Error(result.error||'重新开启失败');
+    location.reload()
+  } catch(e){
+    toast(e.message,true);
+    b.disabled=false;
+    b.textContent="确认修改并重新开始"
+  }
+};
+$("#confirm-button").onclick=async()=>{
+  if(state.readOnly){
+    $("#reopen-modal").hidden=false;
+    return
+  }
+  if(!validate())return;
+  const b=$("#confirm-button");
+  b.disabled=true;
+  b.textContent="正在提交…";
+  try{
+    const response=await fetch("/api/stage2/confirm",{
+      method:"POST",headers:{
+        "Content-Type":"application/json"
+      },body:JSON.stringify({
+        source_sha256:state.sourceHash,data:{
+          chapters:state.data.chapters,coverage:state.data.coverage,planned_pages:planned()
+        }
+      })
+    });
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw new Error(result.error||"提交失败");
+    closeDrawer();
+    state.readOnly=true;
+    render();
+    $("#success-modal").hidden=false;
+    startNextWait()
+  } catch(e){
+    toast(e.message,true)
+  } finally{
+    if(!state.readOnly){
+      b.disabled=false;
+      b.innerHTML='确认标书框架并继续 <span>→</span>'
+    }
+  }
+};
+$("#close-success").onclick=()=>{
+  stopNextWait();
+  $("#success-modal").hidden=true
+};
+$("#rebalance-open").onclick=openRebalance;
+$("#rebalance-cancel").onclick=closeRebalance;
+$("#rebalance-confirm").onclick=submitRebalance;
+$("#toggle-ai-adjust").onclick=()=>setAiAdjustExpanded($("#ai-adjust-panel").hidden);
+$("#ai-adjust-submit").onclick=submitAiAdjust;
+load();

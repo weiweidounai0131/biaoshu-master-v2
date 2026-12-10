@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.pyc
+.DS_Store
+rules/custom/
+.env
+.env.*
+bid_delivery/
+outputs/
+evals/
+*.docx
+*.xlsx
