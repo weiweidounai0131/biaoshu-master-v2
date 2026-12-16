@@ -48,10 +48,11 @@ def record_wps_page_check(project_dir: Path, batch_id: str, actual_pages: int, v
     if not isinstance(raw_estimated_pages, int) or raw_estimated_pages < 1:
         raise ValueError("Word页数校验记录缺少原始预计页数，无法校准")
     calibration = record_page_calibration(project_dir, manifest, batch, raw_estimated_pages, pages)
-    lower_bound, upper_bound = page_bounds(batch["planned_pages"])
-    within_tolerance = lower_bound <= pages <= upper_bound
+    planned = batch["planned_pages"]
+    lower_bound, upper_bound = page_bounds(planned)
+    within_tolerance = pages >= lower_bound
     calibrated_estimated_pages = max(1, int(math.ceil(raw_estimated_pages * calibration["ratio"])))
-    replan_required = pages < batch["planned_pages"] * REPLAN_ACTUAL_RATIO
+    replan_required = pages < planned * REPLAN_ACTUAL_RATIO
     page.update({"status": "verified_wps", "actual_pages": pages, "verified_at": utc_now(), "verifier": actor,
                  "raw_estimated_pages": raw_estimated_pages, "estimated_pages": calibrated_estimated_pages,
                  "calibration_ratio": calibration["ratio"], "calibration_sample_count": calibration["sample_count"],
@@ -61,7 +62,12 @@ def record_wps_page_check(project_dir: Path, batch_id: str, actual_pages: int, v
     path = _safe_delivery_file(project_dir, f"{RESULTS_DIR_NAME}/word-batch-{batch['order']:02d}-validation.json")
     atomic_write_json(path, validation)
     if not within_tolerance:
-        action = "expand" if pages < lower_bound else "compress"
+        instruction = (
+            f"WPS实际{pages}页，低于允许下限{lower_bound}页（计划{planned}页，允许下浮10%且不设上限）；"
+            "请扩充内容后重新导出并登记。"
+        )
+        if replan_required:
+            instruction += "扩充前请先复核已确认目录和章节粒度，优先扩展现有段落或在已确认的三级标题下深化。"
         prior_status = batch["status"]
         if prior_status == "confirmed":
             _prepare_revision_filename(project_dir, batch)
@@ -79,23 +85,18 @@ def record_wps_page_check(project_dir: Path, batch_id: str, actual_pages: int, v
                 "batch_id": batch["id"],
                 "kind": "page-count-mismatch",
                 "actual_pages": pages,
-                "planned_pages": batch["planned_pages"],
+                "planned_pages": planned,
                 "allowed_min_pages": lower_bound,
                 "allowed_max_pages": upper_bound,
-                "action": action,
+                "action": "expand",
                 "replan_required": replan_required,
                 "previous_status": prior_status,
                 "revision_filename": batch["output_filename"],
-                "instruction": (
-                    f"WPS实际{pages}页，明显低于计划{batch['planned_pages']}页；请先复核已确认目录和章节粒度，"
-                    "停止新增无归属独立模块，再按深度优先扩展现有段落或挂靠四级标题后重新导出登记。"
-                    if replan_required and action == "expand" else
-                    f"WPS实际{pages}页，不在允许范围{lower_bound}-{upper_bound}页；请{('扩充' if action == 'expand' else '压缩')}内容后重新导出并登记。"
-                ),
+                "instruction": instruction,
             },
         )
         validation["revision_required"] = True
-        validation["revision_action"] = action
+        validation["revision_action"] = "expand"
         validation["replan_required"] = replan_required
         atomic_write_json(path, validation)
         validation["manifest"] = updated

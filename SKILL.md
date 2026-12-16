@@ -105,7 +105,8 @@ python3 scripts/bid_confirm_ui/server.py <project_dir> --wait-only --wait-stage 
    - 严格遵循 Stage 2 锁定的一至三级骨架（仅在已有三级标题下按需扩展四至六级，同级三级/四级密度 ≤ 7），严禁写入“本章（续）”等分批过渡段。
    - 陪标按 `--init` 输出及 `manifest.json` 的 `companion_profile.chapter_max_heading_levels` 执行各章标题上限。内容少的章以三级为主，中等章按需展开到四至五级，内容丰富的章可展开到六级，禁止各章一律拆到六级。每个 `image_placeholder` 必须按 Stage 3 已确认的标题锚点和 `placement_note` 放置，保留章节间和节内错位。
    - **Word 默认格式**：仿宋_GB2312 四号全黑色；标题加粗、无缩进、段前 10 磅；正文首行缩进 2 字符、1.25 倍行距；列表用 `·`；表格无底色黑色单边框、居中、无缩进；图片先用独立红色占位提示。
-   - 先用 `export_word.py <project_dir> --batch <batch_id> --preview` 检查预计页数；低于计划 `90%` 时集中纵向加厚，达标（建议瞄准 `95%–110%`）后正式导出 `export_word.py <project_dir> --batch <batch_id>` 并进入 `ai_rechecking`。
+   - 主对话 AI 与所有并行子代理须先用 `export_word.py <project_dir> --batch <batch_id> --preview` 预估，子代理加 `--source <worker_source.json>`。低于计划 90% 时只做集中纵向加厚和本地预估，严禁正式导出或 AI 复校。`meets_page_floor: true` 后方可正式导出，优先写足 100%，允许超标，不设上限。
+   - 并行时每个子代理的 prompt 必须带[派发硬约束模板](references/parallel-batch-production.md#协调者派发子代理必带硬约束模板)。子代理全程禁止运行 `create_ai_recheck_template.py`、`ai_recheck.py` 或自写七项 AI 复校报告。
 3. **AI 复校硬闸门（每批人工审阅前必过）**：
    ```bash
    python3 scripts/bid_delivery_ui/create_ai_recheck_template.py <project_dir> --batch <batch_id>
@@ -113,12 +114,12 @@ python3 scripts/bid_confirm_ui/server.py <project_dir> --wait-only --wait-stage 
    python3 scripts/bid_delivery_ui/ai_recheck.py <project_dir> --batch <batch_id> --report <report.json> --validate-only
    python3 scripts/bid_delivery_ui/ai_recheck.py <project_dir> --batch <batch_id> --report <report.json>
    ```
-   仅当返回 `report_status: passed` 且 `batch_status: ready_for_review` 时开放人工审阅；失败则立即修复重导出再复校。并行模式下须收齐全部批次、逐批导出并统一复校通过后再交用户审阅。
+   仅当返回 `report_status: passed` 且 `batch_status: ready_for_review` 时开放人工审阅。失败则修复、预估达标、重导出后再复校。并行模式由主协调者收齐全部达标批次后，逐批导出并统一执行一次完整 AI 复校。
 4. **图片规划 Excel（G5）**：运行 `python3 scripts/bid_delivery_ui/export_image_plan.py <project_dir>`，基于 Stage 3 权威回执用 `openpyxl` 确定性导出单工作表「图片规划清单」并登记审校台。
 5. **前台事件等待、受控回修、WPS 页数迭代与暂停恢复**：
    - 读取 `manifest.json.last_event_id`，以前台方式持续等待：
      `python3 scripts/bid_delivery_ui/server.py <project_dir> --wait-only --wait-event user-action --after-event-id <last_event_id> --wait-timeout 0`
-   - 收到 `batch-confirmed`/`image-plan-confirmed` 继续下一批；收到 AI 改写请求或 `revision` 事件核对源稿哈希后应用修改、重导出、重跑 AI 复校并续等；若用户在对话反馈 WPS 实测页数超 ±10%，运行 `record_wps_page_check.py` 与 `begin_revision.py` 产出 `—审校版N`。
+   - 收到 `batch-confirmed`/`image-plan-confirmed` 继续下一批。收到 AI 改写请求或 `revision` 事件后核对源稿哈希，应用修改、预估达标、重导出并复校后续等。用户反馈 WPS 实测页数时运行 `record_wps_page_check.py`，仅低于计划 90% 时用 `begin_revision.py` 扩充并产出 `—审校版N`。
    - **暂停/恢复**：仅由当前 AI 通过 `--set-production-control paused|running` 控制（不关闭服务）；跨回合恢复先执行 `--resume` 再查 `--control-status`；前序阶段被重开时立即停止旧 Stage 4 链并切回新 `active_stage`。
 6. **最终交付确认与可选一键合并完整 Word**：
    - 全部 Word 批次与图片规划 Excel 均已确认且无待处理请求后，审校台左侧解锁「确认全部交付」；批次数 > 1 时弹窗询问用户是否合并所有批次生成 1 份完整合并版 Word（`<项目名>-完整合并版.docx`，同时保留全部 N 份分批 Word，由 `merge_word.py` 确定性生成并校验）。

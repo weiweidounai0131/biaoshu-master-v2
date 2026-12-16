@@ -7,7 +7,7 @@
 <p>资料两分与主/陪标定位 → 项目口径与评分逐项核对 → 目录框架与篇幅预算 → 图片规划与逐图提示词 → 分批 Word 生成与 AI 七维复校 → 人工审阅与一键合并交付</p>
 
 <p>
-  <a href="https://github.com/weiweidounai0131/biaoshu-master-v2/blob/main/skill-version.json"><img src="https://img.shields.io/badge/Release-v0.2.0-b91c1c?style=flat-square" alt="v0.2.0" /></a>
+  <a href="https://github.com/weiweidounai0131/biaoshu-master-v2/blob/main/skill-version.json"><img src="https://img.shields.io/badge/Release-v0.2.1-b91c1c?style=flat-square" alt="v0.2.1" /></a>
   <img src="https://img.shields.io/badge/Host-Claude%20%2F%20Codex%20%2F%20Antigravity%20%2F%20Cursor-111827?style=flat-square" alt="Host: Claude / Codex / Antigravity / Cursor" />
   <img src="https://img.shields.io/badge/Python%203.8%2B-Zero--Build-2563eb?style=flat-square" alt="Python 3.8+ Zero-Build" />
   <img src="https://img.shields.io/badge/Local--First-Offline%20UI-0f766e?style=flat-square" alt="Local-First Offline UI" />
@@ -79,9 +79,9 @@
 
 <a name="release-evolution"></a>
 
-## ⚡ v0.1.x → v0.2.0 核心进化
+## ⚡ v0.1.x → v0.2.x 核心进化
 
-| 维度 | v0.1.x | v0.2.0 |
+| 维度 | v0.1.x | v0.2.1 |
 | :--- | :--- | :--- |
 | **界面与交互** | 确认页和审校台各自维护页面样式 | **经典红、圆角扁平布局、15 px 毛玻璃**，统一阶段导航、表单与工作台反馈 |
 | **脚本架构** | 从各脚本单独进入，服务承担多项职责 | 按 CLI、UI 服务、工作流与校验、状态持久化、导出交付五层组织，以 **`scripts/cli.py`** 为统一入口 |
@@ -89,7 +89,7 @@
 | **完整 Word 交付** | 逐批交付 Word | 所有批次确认后，按原批次顺序**确定性合并**为一份完整 Word |
 | **陪标差异化** | 共用常规标题深度与图片规划方式 | **章级 3–6 级标题上限 + 图片位置随机化**，保留评分原文与必需标题顺序 |
 | **Windows / macOS 交付** | 批次导出与人工确认 | 补强 Windows 目录选择与文件共享冲突重试，并加强最终交付的文件校验及重复提交处理 |
-| **自动化验证** | 持续回归确认和审校流程 | **104 项 Python 单测**，覆盖分批与合并、工作流、陪标变体和更新行为 |
+| **自动化验证** | 持续回归确认和审校流程 | **111 项 Python 单测**，覆盖页数下限、子代理复校限制、分批与合并、工作流、陪标变体和更新行为 |
 
 ---
 
@@ -109,11 +109,11 @@
 
 ### 4. 分批 Word 编制
 
-选择 **1–5 批**和适用的生成规则。系统根据目录与篇幅分配批次，校验源稿结构、章节覆盖及规划占位，再导出 Word。
+选择 **1–5 批**和适用的生成规则。系统按目录与篇幅拆分批次，校验源稿结构、章节覆盖及规划占位。每批先预估页数，达到计划的 **90%** 后才正式导出 Word。允许超标，不设上限。
 
 ### 5. AI 七维复校与人工审阅
 
-AI 逐批核对规则与内容，报告绑定源稿和 Word。通过复校后，用户可在正文阅读区标记段落、表格或图片占位，直接修改支持的内容，或提交 AI 修改请求。
+主对话 AI 在页数达标并正式导出后核对七项规则，报告绑定源稿和 Word。并行编制时，子代理负责各批次的页数预估和本地校验，不得自行执行 AI 复校。主协调者收齐全部达标批次并逐批正式导出后，统一执行 AI 复校。复校通过后，用户可标记段落、表格或图片占位，直接修改支持的内容，或提交 AI 修改请求。
 
 ### 6. 分批验收和一键合并
 
@@ -146,7 +146,7 @@ python3 scripts/install_dependencies.py
 
 ### ZIP 安装
 
-1. 下载 [GitHub 源码 ZIP](https://github.com/weiweidounai0131/biaoshu-master-v2/archive/refs/heads/main.zip)，或使用根目录为 `biaoshu-master/` 的 v0.2.0 安装包。
+1. 下载 [GitHub 源码 ZIP](https://github.com/weiweidounai0131/biaoshu-master-v2/archive/refs/heads/main.zip)，或使用根目录为 `biaoshu-master/` 的 v0.2.1 安装包。
 2. 解压后将内含 `SKILL.md` 的文件夹命名为 `biaoshu-master`，放入宿主技能目录。
 3. 在该目录运行 `python3 scripts/install_dependencies.py`。依赖及故障排查见 [INSTALL.md](INSTALL.md)。
 

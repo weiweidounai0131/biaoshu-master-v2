@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -125,13 +126,9 @@ class DeliveryProtocolTest(unittest.TestCase):
             "confirmed_at": confirm_ui.utc_now(),
         })
 
-    def _write_artifacts(self, batch_id: str, marker: str) -> None:
+    def _batch_source(self, batch_id: str, marker: str) -> dict:
         manifest = protocol.load_manifest(self.project_dir)
         batch = next(item for item in manifest["word_batches"] if item["id"] == batch_id)
-        source_path = protocol.delivery_dir(self.project_dir) / batch["source_path"]
-        export_path = protocol.delivery_dir(self.project_dir) / batch["export_path"]
-        source_path.parent.mkdir(parents=True, exist_ok=True)
-        export_path.parent.mkdir(parents=True, exist_ok=True)
         chapter_id = batch["chapter_ids"][0]
         source = {
             "schema_version": 1, "kind": "bid_delivery_source", "project_id": manifest["project_id"],
@@ -152,8 +149,26 @@ class DeliveryProtocolTest(unittest.TestCase):
         if batch_id == "word-batch-1":
             source["blocks"].append({"id": "block-4", "order": 6, "type": "image_placeholder", "chapter_id": chapter_id, "figure_no": "图1-1", "name": "用户确认后的总览图", "note": "仅为规划占位，不生成图片。"})
         source["blocks"].append({"id": f"block-{len(source['blocks']) + 1}", "order": len(source["blocks"]) + 1, "type": "page_break", "chapter_id": chapter_id})
-        source_path.write_text(json.dumps(source, ensure_ascii=False), encoding="utf-8")
+        return source
+
+    def _write_artifacts(self, batch_id: str, marker: str) -> None:
+        manifest = protocol.load_manifest(self.project_dir)
+        batch = protocol._batch_by_id(manifest, batch_id)
+        source_path = protocol.delivery_dir(self.project_dir) / batch["source_path"]
+        export_path = protocol.delivery_dir(self.project_dir) / batch["export_path"]
+        protocol.atomic_write_json(source_path, self._batch_source(batch_id, marker))
+        export_path.parent.mkdir(parents=True, exist_ok=True)
         export_path.write_bytes(f"docx-placeholder-{marker}".encode("utf-8"))
+
+    def _source_with_pages(self, batch_id: str, pages: int) -> dict:
+        source = self._batch_source(batch_id, "页数测试")
+        density_block = next(block for block in source["blocks"] if block["id"] == "density-1")
+        density_block["text"] = ""
+        other_units = protocol.estimate_source_pages(source)["estimated_units"]
+        page_breaks = sum(block["type"] == "page_break" for block in source["blocks"])
+        density_block["text"] = "测" * ((pages - page_breaks) * protocol.ESTIMATED_PAGE_UNITS - other_units)
+        self.assertEqual(protocol.estimate_source_pages(source)["estimated_pages"], pages)
+        return source
 
     def _ai_recheck_report(self, batch_id: str, status: str = "passed", findings: list[dict] | None = None) -> dict:
         manifest = protocol.load_manifest(self.project_dir)
@@ -384,7 +399,7 @@ class DeliveryProtocolTest(unittest.TestCase):
         self.assertEqual(image_workbook.active["O4"].value, "AI生图提示词")
         self.assertTrue(image_workbook.active["O5"].value)
 
-    def test_final_delivery_locks_exact_artifacts_without_wps_receipts(self) -> None:
+    def test_final_delivery_locks_exact_artifacts_with_wps_receipts(self) -> None:
         protocol.initialize_delivery(self.project_dir)
         export_image_plan.export_image_plan(self.project_dir)
         manifest, _event = protocol.confirm_image_plan(self.project_dir)
@@ -397,9 +412,7 @@ class DeliveryProtocolTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "当前交付尚未|最终交付条件"):
                 protocol.confirm_final_delivery(self.project_dir)
             manifest, _event = protocol.confirm_batch(self.project_dir, batch_id)
-        self.assertEqual(manifest["status"], "all_batches_confirmed")
-        final = protocol.final_delivery_payload(self.project_dir)
-        self.assertFalse(final["eligible"])
+        self.assertEqual(manifest["status"], "final_ready")
         protocol.record_wps_page_check(self.project_dir, "word-batch-1", 10, "测试WPS")
         protocol.record_wps_page_check(self.project_dir, "word-batch-2", 10, "测试WPS")
         final = protocol.final_delivery_payload(self.project_dir)
@@ -412,24 +425,137 @@ class DeliveryProtocolTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "最终交付已确认"):
             protocol.apply_direct_edit(self.project_dir, "word-batch-1", "block-1", confirmed["word_batches"][0]["source_sha256"], "不应写入的最终后修改。")
 
-    def test_in_range_ai_estimate_allows_final_delivery_without_manual_wps_entry(self) -> None:
-        protocol.initialize_delivery(self.project_dir)
+    def test_page_bounds_rounds_up_and_has_no_upper_limit(self) -> None:
+        self.assertEqual(protocol.page_bounds(200), (180, None))
+        self.assertEqual(protocol.page_bounds(10), (9, None))
+        self.assertEqual(protocol.page_bounds(11), (10, None))
+
+    def test_large_page_counts_pass_export_recheck_and_final_delivery(self) -> None:
+        manifest, _ = protocol.initialize_delivery(self.project_dir)
         export_image_plan.export_image_plan(self.project_dir)
         protocol.confirm_image_plan(self.project_dir)
-        for batch_id in ("word-batch-1", "word-batch-2"):
+        for batch, expected_pages in zip(manifest["word_batches"], (25, 9)):
+            batch_id = batch["id"]
             protocol.begin_active_batch(self.project_dir)
-            self._write_artifacts(batch_id, "estimate-only")
-            export_word.export_word(self.project_dir, batch_id)
+            source_path = protocol.delivery_dir(self.project_dir) / batch["source_path"]
+            protocol.atomic_write_json(source_path, self._source_with_pages(batch_id, expected_pages))
+            validation = export_word.export_word(self.project_dir, batch_id)["validation"]
+            self.assertEqual(validation["page_verification"]["estimated_pages"], expected_pages)
+            self.assertIsNone(validation["page_verification"]["allowed_max_pages"])
             self._pass_ai_recheck(batch_id)
-            manifest = protocol.load_manifest(self.project_dir)
-            batch = next(item for item in manifest["word_batches"] if item["id"] == batch_id)
-            validation_path = protocol.delivery_dir(self.project_dir) / protocol.RESULTS_DIR_NAME / f"word-batch-{batch['order']:02d}-validation.json"
-            validation = protocol.read_json(validation_path)
-            validation["page_verification"]["estimated_pages"] = batch["planned_pages"]
-            protocol.atomic_write_json(validation_path, validation)
             protocol.confirm_batch(self.project_dir, batch_id)
+
+        self.assertTrue(protocol._final_inputs_ready(self.project_dir, protocol.load_manifest(self.project_dir)))
         final = protocol.final_delivery_payload(self.project_dir)
         self.assertTrue(final["eligible"], final)
+        self.assertTrue(final["word_batches"][0]["ready"])
+        self.assertEqual(final["word_batches"][0]["estimated_pages"], 25)
+
+        delivery = protocol.delivery_dir(self.project_dir)
+        events_before = set(protocol.event_dir(self.project_dir).iterdir())
+        receipt_path = delivery / "confirmations" / "batch-01-confirmation.json"
+        receipt_before = receipt_path.read_bytes()
+        result = protocol.record_wps_page_check(self.project_dir, "word-batch-1", 25, "测试WPS")
+        page = result["page_verification"]
+        self.assertTrue(page["within_tolerance"])
+        self.assertFalse(page["revision_required"])
+        self.assertIsNone(page["allowed_max_pages"])
+        self.assertNotIn("revision_action", result)
+        self.assertEqual(set(protocol.event_dir(self.project_dir).iterdir()), events_before)
+        self.assertEqual(receipt_path.read_bytes(), receipt_before)
+        manifest = protocol.load_manifest(self.project_dir)
+        self.assertEqual(manifest["word_batches"][0]["status"], "confirmed")
+        self.assertTrue(protocol._final_inputs_ready(self.project_dir, manifest))
+        final = protocol.final_delivery_payload(self.project_dir)
+        self.assertTrue(final["eligible"], final)
+        self.assertTrue(final["word_batches"][0]["ready"])
+        self.assertEqual(final["word_batches"][0]["actual_pages"], 25)
+        self.assertEqual(protocol.confirm_final_delivery(self.project_dir)[0]["status"], "final_confirmed")
+
+    def test_thin_draft_fails_before_formal_word_is_written(self) -> None:
+        protocol.initialize_delivery(self.project_dir)
+        manifest = protocol.begin_active_batch(self.project_dir)
+        batch = manifest["word_batches"][0]
+        delivery = protocol.delivery_dir(self.project_dir)
+        protocol.atomic_write_json(delivery / batch["source_path"], self._source_with_pages(batch["id"], 8))
+        before = protocol.manifest_path(self.project_dir).read_bytes()
+        with self.assertRaisesRegex(ValueError, "预计约8页.*允许下限9页.*严禁正式导出或执行 AI 复校.*--preview"):
+            export_word.export_word(self.project_dir, batch["id"])
+        self.assertFalse(list((delivery / "exports").iterdir()))
+        self.assertFalse(list((delivery / "results").iterdir()))
+        self.assertEqual(protocol.manifest_path(self.project_dir).read_bytes(), before)
+
+    def test_parallel_preview_cli_is_read_only_and_reports_page_floor(self) -> None:
+        manifest, _ = protocol.initialize_delivery(self.project_dir)
+        batch = manifest["word_batches"][0]
+        batch_id = batch["id"]
+        sources = {pages: self._source_with_pages(batch_id, pages) for pages in (8, 9, 25)}
+        # Older manifests have migratable fields. Preview must still write nothing.
+        del manifest["production_control"]
+        manifest_path = protocol.manifest_path(self.project_dir)
+        protocol.atomic_write_json(manifest_path, manifest)
+        delivery = protocol.delivery_dir(self.project_dir)
+        worker_source = delivery / "parallel" / "run-test" / "workers" / "word-batch-01" / "source.json"
+        for pages, script in ((8, SCRIPT_DIR / "export_word.py"), (9, SCRIPTS_DIR / "cli.py"), (25, SCRIPTS_DIR / "cli.py")):
+            with self.subTest(pages=pages):
+                protocol.atomic_write_json(worker_source, sources[pages])
+                before = {path: path.read_bytes() for path in delivery.rglob("*") if path.is_file()}
+                command = [sys.executable, str(script)]
+                if script.name == "cli.py":
+                    command.append("export-word")
+                command.extend([str(self.project_dir), "--batch", batch_id, "--preview", "--source", str(worker_source)])
+                output = subprocess.check_output(command, text=True)
+                result = json.loads(output)
+                self.assertEqual(result["status"], "preview_only")
+                meets_floor = pages >= 9
+                self.assertEqual(result["page_floor_check"], {
+                    "planned_pages": 10,
+                    "estimated_pages": pages,
+                    "allowed_min_pages": 9,
+                    "allowed_max_pages": None,
+                    "meets_page_floor": meets_floor,
+                    "shortfall_pages": max(0, 9 - pages),
+                    "formal_export_allowed": meets_floor,
+                    "ai_recheck_allowed": False,
+                    "next_action": "ready_for_formal_export" if meets_floor else "expand_draft_do_not_recheck",
+                    "thin_chapters": ["第1章"],
+                })
+                self.assertEqual(result["validation"]["page_verification"]["estimated_pages"], pages)
+                self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*") if path.is_file()}, before)
+                self.assertFalse((delivery / batch["source_path"]).exists())
+                self.assertFalse((delivery / batch["export_path"]).exists())
+
+    def test_parallel_preview_rejects_missing_source_and_stage3_drift(self) -> None:
+        protocol.initialize_delivery(self.project_dir)
+        batch_id = "word-batch-1"
+        worker_source = protocol.delivery_dir(self.project_dir) / "parallel" / "source.json"
+        with self.assertRaisesRegex(ValueError, "可读取的结构化源稿"):
+            export_word.preview_word(self.project_dir, batch_id, worker_source)
+        source = self._source_with_pages(batch_id, 9)
+        source["blocks"][-2]["name"] = "未确认图片名称"
+        protocol.atomic_write_json(worker_source, source)
+        with self.assertRaisesRegex(ValueError, "图片占位与已确认图片规划不一致"):
+            export_word.preview_word(self.project_dir, batch_id, worker_source)
+
+    def test_recheck_rejects_source_below_floor_with_current_calibration(self) -> None:
+        protocol.initialize_delivery(self.project_dir)
+        manifest = protocol.begin_active_batch(self.project_dir)
+        batch = manifest["word_batches"][0]
+        batch_id = batch["id"]
+        source_path = protocol.delivery_dir(self.project_dir) / batch["source_path"]
+        protocol.atomic_write_json(source_path, self._source_with_pages(batch_id, 10))
+        export_word.export_word(self.project_dir, batch_id)
+        report = self._ai_recheck_report(batch_id)
+        protocol.atomic_write_json(protocol.page_calibration_path(self.project_dir), {
+            "kind": "bid_delivery_page_calibration", "ratio": 0.8, "samples": [],
+        })
+        for check in (
+            lambda: create_ai_recheck_template.build_template(self.project_dir, batch_id),
+            lambda: protocol.validate_ai_recheck_submission(self.project_dir, batch_id, report),
+        ):
+            with self.assertRaisesRegex(ValueError, "预计约8页.*允许下限9页"):
+                check()
+        self.assertEqual(protocol.load_manifest(self.project_dir)["status"], "ai_rechecking")
 
     def test_reader_uses_valid_source_and_paginates_blocks(self) -> None:
         protocol.initialize_delivery(self.project_dir)
@@ -440,8 +566,10 @@ class DeliveryProtocolTest(unittest.TestCase):
         overview = protocol.delivery_overview_payload(self.project_dir)
         self.assertTrue(overview["read_only"])
         self.assertTrue(overview["batches"][0]["readable"])
+        self.assertEqual(overview["batches"][0]["page_bounds"], {"min": 9, "max": None})
         self.assertFalse(overview["batches"][1]["readable"])
         page1 = protocol.batch_reader_payload(self.project_dir, "word-batch-1", offset=0, limit=2)
+        self.assertEqual(page1["batch"]["page_bounds"], {"min": 9, "max": None})
         self.assertEqual(len(page1["blocks"]), 2)
         self.assertEqual(page1["paging"]["next_offset"], 2)
         page2 = protocol.batch_reader_payload(self.project_dir, "word-batch-1", offset=2, limit=80)
@@ -509,7 +637,8 @@ class DeliveryProtocolTest(unittest.TestCase):
         self._pass_ai_recheck("word-batch-1")
         confirmed, _event = protocol.confirm_batch(self.project_dir, "word-batch-1")
         self.assertEqual(confirmed["word_batches"][0]["status"], "confirmed")
-        result = protocol.record_wps_page_check(self.project_dir, "word-batch-1", 5, "测试WPS")
+        result = protocol.record_wps_page_check(self.project_dir, "word-batch-1", 8, "测试WPS")
+        self.assertFalse(result["page_verification"]["within_tolerance"])
         self.assertTrue(result["revision_required"])
         self.assertEqual(result["revision_action"], "expand")
         self.assertTrue(result["replan_required"])
@@ -521,6 +650,8 @@ class DeliveryProtocolTest(unittest.TestCase):
         self.assertEqual(batch["status"], "revision_pending")
         self.assertEqual(batch["output_filename"], "测试标书-第1批—审校版1.docx")
         self.assertEqual(result["event"]["payload"]["kind"], "page-count-mismatch")
+        self.assertEqual(result["event"]["payload"]["action"], "expand")
+        self.assertIn("低于允许下限9页", result["event"]["payload"]["instruction"])
         self.assertFalse((protocol.delivery_dir(self.project_dir) / "confirmations" / "batch-01-confirmation.json").exists())
         self.assertTrue(list((protocol.delivery_dir(self.project_dir) / "history").glob("batch-01-page-mismatch-*.json")))
 

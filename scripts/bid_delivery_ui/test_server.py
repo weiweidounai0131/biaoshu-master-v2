@@ -322,7 +322,7 @@ class DeliveryServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(created["ai_request"]["request"]["status"], "pending")
 
-    def test_final_delivery_requires_wps_page_check(self) -> None:
+    def test_final_delivery_accepts_high_estimates_and_reopens_only_for_wps_shortfall(self) -> None:
         protocol.begin_active_batch(self.project_dir)
         self.fixture._write_artifacts("word-batch-1", "wps-http")
         export_word.export_word(self.project_dir, "word-batch-1")
@@ -337,11 +337,18 @@ class DeliveryServerTest(unittest.TestCase):
         protocol.confirm_image_plan(self.project_dir)
         status, final_before = self.request("/api/final-delivery")
         self.assertEqual(status, 200)
-        self.assertFalse(final_before["final_delivery"]["eligible"], final_before)
-        protocol.record_wps_page_check(self.project_dir, "word-batch-1", 10, "测试WPS")
-        protocol.record_wps_page_check(self.project_dir, "word-batch-2", 10, "测试WPS")
+        self.assertTrue(final_before["final_delivery"]["eligible"], final_before)
+        self.assertIsNone(final_before["final_delivery"]["word_batches"][0]["actual_pages"])
+        protocol.record_wps_page_check(self.project_dir, "word-batch-1", 25, "测试WPS")
         status, final_after = self.request("/api/final-delivery")
+        self.assertEqual(status, 200)
         self.assertTrue(final_after["final_delivery"]["eligible"], final_after)
+        self.assertEqual(final_after["final_delivery"]["word_batches"][0]["actual_pages"], 25)
+        protocol.record_wps_page_check(self.project_dir, "word-batch-1", 8, "测试WPS")
+        status, final_after_shortfall = self.request("/api/final-delivery")
+        self.assertEqual(status, 200)
+        self.assertFalse(final_after_shortfall["final_delivery"]["eligible"], final_after_shortfall)
+        self.assertEqual(final_after_shortfall["final_delivery"]["word_batches"][0]["status"], "revision_pending")
 
     def test_web_can_save_ai_request_without_model_execution(self) -> None:
         protocol.begin_active_batch(self.project_dir)

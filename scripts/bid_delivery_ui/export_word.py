@@ -15,7 +15,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
@@ -250,7 +250,7 @@ def validate_docx(
             "chapter_estimates": estimate["chapter_estimates"],
             "allowed_min_pages": lower_bound,
             "allowed_max_pages": upper_bound,
-            "note": "预计页数仅用于发现内容不足；最终须以WPS实际页数复核，并处于允许范围内。",
+            "note": "页数须不低于计划页数的90%（向上取整），允许超标，不设上限。WPS实际页数可选登记，登记后以实测为准。",
         },
     }
 
@@ -273,9 +273,10 @@ def save_docx_atomic(document: Document, output_path: Path) -> None:
 
 def export_word(project_dir: Path, batch_id: str) -> dict[str, Any]:
     manifest, batch, source = protocol.load_batch_source_for_export(project_dir, batch_id)
+    calibration = protocol.load_page_calibration(project_dir)
+    protocol._require_source_page_floor(source, batch, calibration["ratio"])
     output_path = protocol.delivery_dir(project_dir) / batch["export_path"]
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    calibration = protocol.load_page_calibration(project_dir)
     fd, tmp_name = tempfile.mkstemp(dir=output_path.parent, prefix=f".{output_path.name}.", suffix=".tmp")
     os.close(fd)
     tmp_path = Path(tmp_name)
@@ -299,16 +300,39 @@ def export_word(project_dir: Path, batch_id: str) -> dict[str, Any]:
     return {"manifest": updated, "output": str(output_path), "validation": validation}
 
 
-def preview_word(project_dir: Path, batch_id: str) -> dict[str, Any]:
+def preview_word(project_dir: Path, batch_id: str, source_path: Optional[Path] = None) -> dict[str, Any]:
     """Render a temporary Word for page and structure checks without registration."""
-    manifest, batch, source = protocol.load_batch_source_for_export(project_dir, batch_id)
+    manifest, batch, source = protocol.load_batch_source_for_export(
+        project_dir, batch_id, preview=True, source_path=source_path,
+    )
     calibration = protocol.load_page_calibration(project_dir)
     with tempfile.TemporaryDirectory(prefix="biaoshu-word-preview-") as temp_dir:
         preview_path = Path(temp_dir) / "preview.docx"
         document_from_source(source).save(preview_path)
         validation = validate_docx(preview_path, source, calibration["ratio"], manifest=manifest)
     validation.update({"project_id": manifest["project_id"], "batch_id": batch_id, "preview_only": True})
-    return {"batch_id": batch_id, "batch_order": batch["order"], "validation": validation}
+    page = validation["page_verification"]
+    lower_bound = page["allowed_min_pages"]
+    estimated_pages = page["estimated_pages"]
+    meets_page_floor = estimated_pages >= lower_bound
+    chapters_by_density = sorted(page["chapter_estimates"], key=lambda item: item["estimated_units"])
+    return {
+        "batch_id": batch_id,
+        "batch_order": batch["order"],
+        "validation": validation,
+        "page_floor_check": {
+            "planned_pages": page["planned_pages"],
+            "estimated_pages": estimated_pages,
+            "allowed_min_pages": lower_bound,
+            "allowed_max_pages": page["allowed_max_pages"],
+            "meets_page_floor": meets_page_floor,
+            "shortfall_pages": max(0, lower_bound - estimated_pages),
+            "formal_export_allowed": meets_page_floor,
+            "ai_recheck_allowed": False,
+            "next_action": "ready_for_formal_export" if meets_page_floor else "expand_draft_do_not_recheck",
+            "thin_chapters": [item["title"] for item in chapters_by_density[:3]],
+        },
+    }
 
 
 def main() -> int:
@@ -316,13 +340,18 @@ def main() -> int:
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("--batch", required=True, dest="batch_id")
     parser.add_argument("--preview", action="store_true", help="临时渲染并检查结构/预计页数，不写入正式Word、不登记复校")
+    parser.add_argument("--source", type=Path, help="预览指定的结构化源稿（须与 --preview 一起使用）")
     args = parser.parse_args()
+    if args.source is not None and not args.preview:
+        parser.error("--source 只能与 --preview 一起使用")
     project_dir = args.project_dir.expanduser().resolve()
+    try:
+        result = preview_word(project_dir, args.batch_id, args.source) if args.preview else export_word(project_dir, args.batch_id)
+    except (OSError, ValueError) as exc:
+        parser.exit(2, f"{exc}\n")
     if args.preview:
-        result = preview_word(project_dir, args.batch_id)
         print(json.dumps({"status": "preview_only", **result}, ensure_ascii=False))
         return 0
-    result = export_word(project_dir, args.batch_id)
     print(json.dumps({"output": result["output"], "status": result["manifest"]["status"], "validation": result["validation"]}, ensure_ascii=False))
     return 0
 

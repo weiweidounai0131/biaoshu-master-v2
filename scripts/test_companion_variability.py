@@ -115,7 +115,7 @@ class CompanionVariabilityTest(unittest.TestCase):
 
     def test_version(self) -> None:
         version = confirm.read_json(SCRIPTS.parent / "skill-version.json")
-        self.assertEqual((version["version"], version["updated_at"]), ("0.2.0", "2026-12-10"))
+        self.assertEqual((version["version"], version["updated_at"]), ("0.2.1", "2026-12-16"))
 
     def test_stage1_uses_position_specific_heading_guidance(self) -> None:
         intake = {"project_id": "variability-test"}

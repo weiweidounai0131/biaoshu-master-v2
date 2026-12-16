@@ -102,15 +102,14 @@ def _final_inputs_ready(project_dir: Path, manifest: dict[str, Any]) -> bool:
             _require_ai_recheck_passed(project_dir, manifest, batch)
             _require_batch_confirmation(project_dir, manifest, batch)
             page = _validated_word_check(project_dir, manifest, batch).get("page_verification", {})
-            lower_bound, upper_bound = page_bounds(batch["planned_pages"])
+            lower_bound, _ = page_bounds(batch["planned_pages"])
             if page.get("status") == "pending_wps_check":
-                estimated = page.get("estimated_pages")
-                if not isinstance(estimated, int) or not lower_bound <= estimated <= upper_bound:
-                    return False
-            elif page.get("status") == "verified_wps" and isinstance(page.get("actual_pages"), int):
-                if not lower_bound <= page["actual_pages"] <= upper_bound:
-                    return False
+                pages = page.get("estimated_pages")
+            elif page.get("status") == "verified_wps":
+                pages = page.get("actual_pages")
             else:
+                return False
+            if not isinstance(pages, int) or pages < lower_bound:
                 return False
     except (OSError, ValueError, json.JSONDecodeError):
         return False
@@ -126,18 +125,31 @@ def final_delivery_payload(project_dir: Path) -> dict[str, Any]:
             try:
                 validation = _validated_word_check(project_dir, manifest, batch)
                 page = validation.get("page_verification", {})
-                lower_bound, upper_bound = page_bounds(batch["planned_pages"])
+                lower_bound, _ = page_bounds(batch["planned_pages"])
                 actual = page.get("actual_pages")
-                if page.get("status") != "verified_wps":
+                if page.get("status") == "pending_wps_check":
                     estimate = page.get("estimated_pages")
-                    estimate_ok = isinstance(estimate, int) and lower_bound <= estimate <= upper_bound
-                    item.update({"actual_pages": actual, "estimated_pages": estimate, "ready": estimate_ok,
-                                 "detail": (f"AI预计约{estimate}页，符合{lower_bound}-{upper_bound}页；WPS实际页数可选登记"
-                                            if estimate_ok else f"AI预计约{estimate}页，暂不满足{lower_bound}-{upper_bound}页；请先调整内容")})
-                elif not isinstance(actual, int) or not lower_bound <= actual <= upper_bound:
-                    item.update({"actual_pages": actual, "detail": f"WPS实际页数{actual}不在允许范围{lower_bound}-{upper_bound}页"})
+                    item.update({"actual_pages": actual, "estimated_pages": estimate})
+                    if not isinstance(estimate, int):
+                        item["detail"] = "缺少AI预计页数，请先重新导出Word"
+                    elif estimate < lower_bound:
+                        item["detail"] = f"AI预计约{estimate}页，低于允许下限{lower_bound}页。请先扩充内容"
+                    else:
+                        item.update({"ready": True, "detail": (
+                            f"AI预计约{estimate}页，已达到不低于{lower_bound}页的下限要求（允许超标）。WPS实际页数可选登记"
+                        )})
+                elif page.get("status") == "verified_wps":
+                    item["actual_pages"] = actual
+                    if not isinstance(actual, int):
+                        item["detail"] = "缺少有效的WPS实测页数，请重新登记"
+                    elif actual < lower_bound:
+                        item["detail"] = f"WPS实际{actual}页，低于允许下限{lower_bound}页。请先扩充内容"
+                    else:
+                        item.update({"ready": True, "detail": (
+                            f"Word已确认，WPS实际{actual}页，已达到不低于{lower_bound}页的下限要求（允许超标）"
+                        )})
                 else:
-                    item.update({"ready": True, "actual_pages": actual, "detail": f"Word已确认，WPS页数符合{lower_bound}-{upper_bound}页"})
+                    item["detail"] = "Word页数校验状态无效，请先重新导出Word"
             except (OSError, ValueError, json.JSONDecodeError) as exc:
                 item["detail"] = str(exc)
         entries.append(item)
@@ -245,6 +257,7 @@ def delivery_overview_payload(project_dir: Path) -> dict[str, Any]:
                 actual_pages = page.get("actual_pages")
             except (OSError, ValueError, json.JSONDecodeError):
                 wps_status = "pending_wps_check"
+        lower_bound, upper_bound = page_bounds(batch["planned_pages"])
         batches.append({
             "id": batch["id"], "order": batch["order"], "chapter_numbers": batch["chapter_numbers"],
             "chapter_titles": batch["chapter_titles"], "planned_pages": batch["planned_pages"],
@@ -252,7 +265,7 @@ def delivery_overview_payload(project_dir: Path) -> dict[str, Any]:
             "status": batch["status"], "display_status": batch["status"], "readable": readable,
             "export_filename": batch["output_filename"], "ai_recheck": ai_recheck,
             "wps_status": wps_status, "actual_pages": actual_pages,
-            "page_bounds": {"min": page_bounds(batch["planned_pages"])[0], "max": page_bounds(batch["planned_pages"])[1]},
+            "page_bounds": {"min": lower_bound, "max": upper_bound},
         })
     workbook = manifest["image_plan_workbook"]
     return {

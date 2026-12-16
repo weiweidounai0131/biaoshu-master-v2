@@ -7,7 +7,7 @@ import copy
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 SCRIPT_ROOT = Path(__file__).resolve().parents[1]
 if str(SCRIPT_ROOT) not in sys.path:
@@ -329,10 +329,10 @@ def validate_batch_source(source: dict[str, Any], manifest: dict[str, Any], batc
     source_structure_metrics(source, manifest)
 
 
-def page_bounds(planned_pages: int) -> tuple[int, int]:
-    """Return the inclusive WPS acceptance range for a planned page count."""
+def page_bounds(planned_pages: int) -> tuple[int, Optional[int]]:
+    """Return the minimum accepted page count and an unlimited maximum."""
     planned = _require_positive_int(planned_pages, "计划页数")
-    return max(1, (planned * 9 + 9) // 10), (planned * 11) // 10
+    return max(1, (planned * 9 + 9) // 10), None
 
 
 def estimate_source_pages(source: dict[str, Any], calibration_ratio: float = 1.0) -> dict[str, Any]:
@@ -380,13 +380,15 @@ def estimate_source_pages(source: dict[str, Any], calibration_ratio: float = 1.0
 
 def _require_source_page_floor(source: dict[str, Any], batch: dict[str, Any], calibration_ratio: float = 1.0) -> dict[str, Any]:
     estimate = estimate_source_pages(source, calibration_ratio)
-    lower_bound, _upper_bound = page_bounds(batch["planned_pages"])
+    lower_bound, _ = page_bounds(batch["planned_pages"])
     if estimate["estimated_pages"] < lower_bound:
         chapters = sorted(estimate["chapter_estimates"], key=lambda item: item["estimated_units"])
         thin = "、".join(item["title"] for item in chapters[:3])
         raise ValueError(
             f"源稿预计约{estimate['estimated_pages']}页，低于计划{batch['planned_pages']}页的允许下限{lower_bound}页；"
-            f"请优先补强内容密度较低的章节：{thin}，不得使用通用凑页文字"
+            "无论主对话还是子代理，未达允许下限前严禁正式导出或执行 AI 复校。"
+            f"请先按累计缺页量集中扩充薄弱章节（{thin}），并用 "
+            "export_word.py <project_dir> --batch <batch_id> --preview 预估达标后再正式导出"
         )
     return estimate
 
@@ -426,20 +428,30 @@ def validate_batch_image_alignment(project_dir: Path, source: dict[str, Any], ba
         raise ValueError("Word源稿图片占位与已确认图片规划不一致：" + "；".join(details))
 
 
-def load_batch_source_for_export(project_dir: Path, batch_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+def load_batch_source_for_export(
+    project_dir: Path, batch_id: str, *, preview: bool = False, source_path: Optional[Path] = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Load a generated or edited source before its Word file is registered.
 
     This is intentionally separate from ``load_batch_source``: a host may only
     export a source that is bound to the active final-delivery receipt, but the
     export itself must exist before the normal review reader can be opened.
     """
-    manifest = load_manifest(project_dir)
+    if source_path is not None and not preview:
+        raise ValueError("自定义源稿路径仅用于预览")
+    manifest = load_manifest(project_dir, read_only=preview)
     batch = _batch_by_id(manifest, batch_id)
-    if batch["status"] not in {"generating", "regenerating", "export_pending"}:
+    allowed_statuses = {"generating", "regenerating", "export_pending"}
+    if source_path is not None:
+        allowed_statuses.add("pending")
+    if batch["status"] not in allowed_statuses:
         raise ValueError("当前Word批次不处于可导出状态")
-    source_path = _safe_delivery_file(project_dir, batch["source_path"])
+    if source_path is None:
+        source_path = _safe_delivery_file(project_dir, batch["source_path"])
+    else:
+        source_path = source_path.expanduser().resolve()
     if not source_path.is_file():
-        raise ValueError("需要先生成结构化源稿后才能导出Word")
+        raise ValueError(f"需要先生成可读取的结构化源稿：{source_path}")
     source = read_json(source_path)
     validate_batch_source(source, manifest, batch)
     validate_source_against_confirmed_outline(project_dir, source, batch)
@@ -574,6 +586,7 @@ def validate_ai_recheck_submission(project_dir: Path, batch_id: str, report: dic
         raise ValueError("当前Word批次不在AI复校状态，不能登记复校结果")
     _require_recorded_artifacts(project_dir, batch)
     source = _require_recorded_source(project_dir, batch, manifest)
+    _require_source_page_floor(source, batch, load_page_calibration(project_dir)["ratio"])
     validate_ai_recheck_report(report, manifest, batch, allow_running=False)
     coverage = _ai_recheck_coverage(source)
     summary = report["summary"]
@@ -644,7 +657,7 @@ def _validate_state_consistency(manifest: dict[str, Any]) -> None:
         raise ValueError("非最终确认状态不得保留最终确认摘要")
 
 
-def load_manifest(project_dir: Path) -> dict[str, Any]:
+def load_manifest(project_dir: Path, *, read_only: bool = False) -> dict[str, Any]:
     path = manifest_path(project_dir)
     if not path.exists():
         raise ValueError("尚未初始化生产与审校交付清单")
@@ -656,6 +669,8 @@ def load_manifest(project_dir: Path) -> dict[str, Any]:
         manifest["delivery_output_dir"] = ""
         changed = True
     if "writing_rules" not in manifest:
+        if read_only:
+            raise ValueError("交付清单缺少Stage4规则快照，请由协调者先初始化生产与审校工作台")
         # Migrate an older authorized workspace without discarding its source
         # or export history. New batches will carry the snapshot hash.
         manifest["writing_rules"] = snapshot_writing_rules(project_dir, overwrite=True, generation_rule=manifest.get("generation_rule"))
@@ -666,7 +681,7 @@ def load_manifest(project_dir: Path) -> dict[str, Any]:
     if "production_control" not in manifest:
         manifest["production_control"] = {"state": "running", "updated_at": utc_now(), "reason": ""}
         changed = True
-    if changed:
+    if changed and not read_only:
         atomic_write_json(path, manifest)
     validate_manifest(manifest, project_dir)
     return manifest

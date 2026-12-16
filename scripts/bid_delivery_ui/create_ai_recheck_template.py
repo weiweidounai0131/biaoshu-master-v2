@@ -31,6 +31,7 @@ def build_template(project_dir: Path, batch_id: str) -> dict[str, Any]:
 
     protocol._require_recorded_artifacts(project_dir, batch)
     source = protocol._require_recorded_source(project_dir, batch, manifest)
+    protocol._require_source_page_floor(source, batch, protocol.load_page_calibration(project_dir)["ratio"])
     coverage = protocol._ai_recheck_coverage(source)
     return {
         "schema_version": protocol.SCHEMA_VERSION,
